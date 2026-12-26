@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiquidEars</string>
+    <string name="tile_anc_label">耳机降噪</string>
+    <string name="widget_name">LiquidEars 耳机控制</string>
+    <string name="widget_description">液态玻璃风格耳机电量与降噪快捷卡片</string>
+</resources>
