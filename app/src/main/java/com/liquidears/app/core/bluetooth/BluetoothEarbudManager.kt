@@ -105,6 +105,7 @@ class BluetoothEarbudManager(private val appContext: Context) {
     private var recoveryAttempts: Int = 0
 
     private val bondedDeviceCache = mutableMapOf<String, BluetoothDevice>()
+    private val recentDisconnectMsByMac = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile
     private var a2dpProxy: BluetoothA2dp? = null
 
@@ -330,11 +331,30 @@ class BluetoothEarbudManager(private val appContext: Context) {
         syncEqOutputBypass()
     }
 
+    fun hasAnyRealEarbudConnected(): Boolean {
+        val cur = _activeState.value
+        if (cur.device != null && !cur.device.isMock && cur.connectionState == ConnectionState.CONNECTED) {
+            return true
+        }
+        return _connectedDeviceIds.value.isNotEmpty()
+    }
+
+    fun wasRecentlyDisconnected(macAddress: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = recentDisconnectMsByMac[macAddress.uppercase()] ?: return false
+        return (nowMs - last) in 0L..POST_DISCONNECT_QUIET_MS
+    }
+
     private fun isSystemAudioActive(): Boolean {
         val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
-        return am.isMusicActive ||
+        if (am.isMusicActive ||
             am.mode == AudioManager.MODE_IN_CALL ||
             am.mode == AudioManager.MODE_IN_COMMUNICATION
+        ) {
+            return true
+        }
+        // Also count active playback on a dual-connected computer/tablet reported by vivo 0x8249 (status == 2)
+        val cur = _activeState.value
+        return cur.connectionState == ConnectionState.CONNECTED && cur.vivoDualDevices.any { it.status == 2 }
     }
 
     private fun syncEqOutputBypass() {
@@ -688,6 +708,7 @@ class BluetoothEarbudManager(private val appContext: Context) {
 
     @SuppressLint("MissingPermission")
     fun onBluetoothDeviceDisconnected(device: BluetoothDevice) {
+        recentDisconnectMsByMac[device.address.uppercase()] = System.currentTimeMillis()
         refreshConnectedDeviceIds()
         val activeMac = _activeState.value.device?.macAddress
         if (activeMac != null && device.address.equals(activeMac, ignoreCase = true)) {
@@ -699,12 +720,14 @@ class BluetoothEarbudManager(private val appContext: Context) {
                 lifecycleMutex.withLock {
                     currentDriver?.disconnect()
                 }
-                _activeState.value = _activeState.value.copy(
+                val updated = _activeState.value.copy(
                     connectionState = ConnectionState.DISCONNECTED,
                     transportLabel = "蓝牙已断开",
                     audioCodec = null,
                     lastError = null
                 )
+                _activeState.value = updated
+                EarbudsWidgetProvider.updateAllWidgets(appContext, updated)
                 refreshConnectedDeviceIds()
             }
         }
@@ -871,5 +894,6 @@ class BluetoothEarbudManager(private val appContext: Context) {
         private const val KEY_COMPANION_SERVICE = "companion_service_enabled"
         private const val KEY_PROXIMITY_SCAN = "proximity_scan_enabled"
         private const val MAX_AUTO_RETRIES = 3
+        private const val POST_DISCONNECT_QUIET_MS = 180_000L
     }
 }

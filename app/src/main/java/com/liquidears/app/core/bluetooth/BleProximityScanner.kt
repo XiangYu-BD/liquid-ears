@@ -22,14 +22,17 @@ import com.liquidears.app.drivers.vivo.VivoGaiaProtocol
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Ultra-low-power BLE proximity scanner for AirPods-style "open lid near phone -> popup to connect".
- * Uses hardware ScanFilters (vivo 0x0837 / 0x8486 Manufacturer Data + Google Fast Pair 0xFE2C)
- * and only runs while the screen is ON to avoid standby battery drain.
+ * Ultra-low-power BLE proximity scanner for discovering UNPAIRED nearby vivo/Sony earbuds.
+ * Already-bonded earbuds rely on real Classic BT ACL connection to trigger the AirPods-style card
+ * (avoiding closed-lid charging-case heartbeat beacons that caused false popups on vivo TWS 3 Pro).
+ * Runs only while the screen is ON and no bonded earbud is currently connected.
  */
 class BleProximityScanner(
     private val context: Context,
     private val bondedProvider: () -> List<DiscoveredEarbud>,
     private val isAlreadyConnectedProvider: (String) -> Boolean,
+    private val isAnyEarbudConnectedProvider: () -> Boolean = { false },
+    private val wasRecentlyDisconnectedProvider: (String) -> Boolean = { false },
     private val onProximityDiscovered: (ProximityDiscovery) -> Unit
 ) {
 
@@ -78,17 +81,11 @@ class BleProximityScanner(
         val leScanner = adapter.bluetoothLeScanner ?: return
 
         val filters = buildList {
-            // vivo TWS FastPair new & legacy manufacturer IDs
+            // vivo TWS FastPair new & legacy manufacturer IDs (unpaired new-device discovery)
             add(ScanFilter.Builder().setManufacturerData(VivoGaiaProtocol.FASTPAIR_UUID_NEW, byteArrayOf()).build())
             add(ScanFilter.Builder().setManufacturerData(VivoGaiaProtocol.FASTPAIR_UUID_LEGACY, byteArrayOf()).build())
             // Google Fast Pair service UUID (Sony WF-1000XM3 & modern TWS buds)
             add(ScanFilter.Builder().setServiceData(FAST_PAIR_SERVICE_UUID, byteArrayOf()).build())
-            // Direct MAC match for user's already-bonded supported earbuds
-            for (bud in bondedProvider()) {
-                runCatching {
-                    add(ScanFilter.Builder().setDeviceAddress(bud.macAddress).build())
-                }
-            }
         }
 
         val settings = ScanSettings.Builder()
@@ -138,37 +135,25 @@ class BleProximityScanner(
         if (vivoMatch != null) {
             val mac = (vivoMatch.macAddress ?: result.device?.address ?: return).uppercase()
             val bonded = bondedByMac[mac]
-            val name = bonded?.name ?: "vivo TWS 耳机"
-            val profile = bonded?.profileType ?: EarbudProfileType.VIVO_TWS_3_PRO
+            // Already-bonded vivo earbuds periodically emit 0x0837 beacons even with the charging case CLOSED;
+            // let real Bluetooth ACL connection trigger the live-battery popup card instead of false-triggering here.
+            if (bonded != null) return
             emitIfCooledDown(
                 ProximityDiscovery(
                     macAddress = mac,
-                    displayName = name,
-                    profileType = profile,
+                    displayName = "vivo TWS 耳机",
+                    profileType = EarbudProfileType.VIVO_TWS_3_PRO,
                     rssi = rssi,
-                    isBonded = bonded != null
+                    isBonded = false
                 )
             )
             return
         }
 
-        // 2. Check bonded Sony/vivo BLE adv or Google Fast Pair 0xFE2C with recognizable name/MAC
+        // 2. Discover brand-new unpaired supported earbuds advertising their name over BLE
         val addr = result.device?.address?.uppercase() ?: return
+        if (bondedByMac.containsKey(addr)) return
         val advName = record.deviceName ?: runCatching { result.device?.name }.getOrNull()
-        val bonded = bondedByMac[addr]
-        if (bonded != null) {
-            emitIfCooledDown(
-                ProximityDiscovery(
-                    macAddress = addr,
-                    displayName = bonded.name,
-                    profileType = bonded.profileType,
-                    rssi = rssi,
-                    isBonded = true
-                )
-            )
-            return
-        }
-
         val nameMatch = advName?.let { DriverRegistry.matchFactory(it) }
         if (nameMatch != null) {
             emitIfCooledDown(
@@ -184,10 +169,19 @@ class BleProximityScanner(
     }
 
     private fun emitIfCooledDown(discovery: ProximityDiscovery) {
-        if (isAlreadyConnectedProvider(discovery.macAddress)) return
         val now = System.currentTimeMillis()
         val last = lastAlertByMac[discovery.macAddress] ?: 0L
-        if (now - last < COOLDOWN_MS) return
+        if (shouldSuppressProximityAlert(
+                isBonded = discovery.isBonded,
+                isAnyEarbudConnected = isAnyEarbudConnectedProvider(),
+                isTargetConnected = isAlreadyConnectedProvider(discovery.macAddress),
+                wasRecentlyDisconnected = wasRecentlyDisconnectedProvider(discovery.macAddress),
+                nowMs = now,
+                lastAlertMs = last
+            )
+        ) {
+            return
+        }
         lastAlertByMac[discovery.macAddress] = now
         Log.d(TAG, "Proximity discovered: ${discovery.displayName} (${discovery.macAddress}) RSSI=${discovery.rssi}dBm bonded=${discovery.isBonded}")
         onProximityDiscovered(discovery)
@@ -195,8 +189,22 @@ class BleProximityScanner(
 
     companion object {
         private const val TAG = "LiquidEarsBLE"
-        private const val PROXIMITY_RSSI_THRESHOLD_DBM = -66
-        private const val COOLDOWN_MS = 45_000L
+        private const val PROXIMITY_RSSI_THRESHOLD_DBM = -62
+        const val COOLDOWN_MS = 600_000L
+
+        fun shouldSuppressProximityAlert(
+            isBonded: Boolean,
+            isAnyEarbudConnected: Boolean,
+            isTargetConnected: Boolean,
+            wasRecentlyDisconnected: Boolean,
+            nowMs: Long,
+            lastAlertMs: Long
+        ): Boolean {
+            if (isBonded) return true
+            if (isAnyEarbudConnected || isTargetConnected || wasRecentlyDisconnected) return true
+            if (lastAlertMs > 0L && (nowMs - lastAlertMs) < COOLDOWN_MS) return true
+            return false
+        }
         val FAST_PAIR_SERVICE_UUID: ParcelUuid by lazy {
             ParcelUuid.fromString("0000FE2C-0000-1000-8000-00805F9B34FB")
         }

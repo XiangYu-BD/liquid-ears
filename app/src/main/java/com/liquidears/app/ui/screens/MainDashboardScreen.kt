@@ -285,7 +285,7 @@ fun MainDashboardScreen(
                                 fontSize = 14.sp
                             )
                             Text(
-                                text = "授权后自动连接已配对的 vivo / Sony 耳机",
+                                text = "授权后自动连接已配对的 vivo / Sony 及通用蓝牙耳机",
                                 color = LiquidPalette.TextSecondary,
                                 fontSize = 12.sp
                             )
@@ -1402,8 +1402,8 @@ private fun ControlsTabContent(
         )
         InsetGroupedDivider()
         InsetGroupedSwitchRow(
-            title = "开盖靠近自动弹窗（BLE 感应）",
-            subtitle = "仅亮屏时低功耗扫描附近 vivo/Sony 耳机，靠近即提示连接",
+            title = "靠近发现新耳机（BLE 感应）",
+            subtitle = "仅亮屏且未连耳机时扫描附近未配对新耳机（已配对耳机由真实连接自动弹卡，杜绝合盖误弹）",
             checked = proximityScanEnabled,
             accentColor = accentColor,
             onCheckedChange = onSetProximityScanEnabled
@@ -1590,7 +1590,7 @@ private fun DevicePickerOverlay(
                     }
                 } else {
                     Text(
-                        text = "未发现已配对的 vivo / Sony 耳机，可先在系统蓝牙配对或使用下方演示设备",
+                        text = "未发现已配对的蓝牙耳机，可先在系统蓝牙配对或使用下方演示设备",
                         color = LiquidPalette.TextMuted,
                         fontSize = 12.sp
                     )

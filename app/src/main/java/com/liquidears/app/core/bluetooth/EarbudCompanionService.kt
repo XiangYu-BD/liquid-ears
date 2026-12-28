@@ -46,6 +46,23 @@ class EarbudCompanionService : Service() {
     private var bleScanner: BleProximityScanner? = null
     private var lastConnectedMac: String? = null
     private var lastConnectedPopupMs: Long = 0L
+    private var lastStatusNotifKey: StatusNotifKey? = null
+
+    private data class StatusNotifKey(
+        val deviceName: String?,
+        val isMock: Boolean,
+        val isGeneric: Boolean,
+        val connectionState: ConnectionState,
+        val noiseMode: NoiseMode,
+        val audioCodec: String?,
+        val supportsAnc: Boolean,
+        val leftLevel: Int?,
+        val rightLevel: Int?,
+        val caseLevel: Int?,
+        val eqEnabled: Boolean,
+        val eqOutputBypassed: Boolean,
+        val eqPresetLabel: String
+    )
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -65,6 +82,8 @@ class EarbudCompanionService : Service() {
             context = this,
             bondedProvider = { manager.bondedEarbuds.value },
             isAlreadyConnectedProvider = { mac -> manager.isMacActivelyConnected(mac) },
+            isAnyEarbudConnectedProvider = { manager.hasAnyRealEarbudConnected() },
+            wasRecentlyDisconnectedProvider = { mac -> manager.wasRecentlyDisconnected(mac) },
             onProximityDiscovered = { discovery -> onProximityDetected(discovery) }
         )
 
@@ -99,8 +118,26 @@ class EarbudCompanionService : Service() {
             ) { state, eq, _ ->
                 state to eq
             }.collect { (state, eq) ->
-                val nm = getSystemService(NotificationManager::class.java)
-                nm?.notify(NOTIFICATION_ID_STATUS, buildStatusNotification(state, eq))
+                val notifKey = StatusNotifKey(
+                    deviceName = state.device?.name,
+                    isMock = state.device?.isMock == true,
+                    isGeneric = state.device?.profileType?.brand == com.liquidears.app.core.model.EarbudBrand.GENERIC,
+                    connectionState = state.connectionState,
+                    noiseMode = state.noiseMode,
+                    audioCodec = state.audioCodec,
+                    supportsAnc = state.capabilities.supportsAnc,
+                    leftLevel = state.battery.left.level,
+                    rightLevel = state.battery.right.level,
+                    caseLevel = state.battery.case.level,
+                    eqEnabled = eq.enabled,
+                    eqOutputBypassed = eq.outputBypassed,
+                    eqPresetLabel = eq.preset.label
+                )
+                if (notifKey != lastStatusNotifKey) {
+                    lastStatusNotifKey = notifKey
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm?.notify(NOTIFICATION_ID_STATUS, buildStatusNotification(state, eq))
+                }
                 maybeShowConnectedPopup(manager, state)
                 syncBleScanState()
             }
@@ -147,7 +184,8 @@ class EarbudCompanionService : Service() {
         val manager = (application as LiquidEarsApp).earbudManager
         val pm = getSystemService(PowerManager::class.java)
         val screenOn = pm?.isInteractive ?: true
-        if (manager.proximityScanEnabled.value && screenOn) {
+        // Pause BLE discovery automatically while screen is off OR while any paired earbud is already connected
+        if (manager.proximityScanEnabled.value && screenOn && !manager.hasAnyRealEarbudConnected()) {
             bleScanner?.start()
         } else {
             bleScanner?.stop()
@@ -217,10 +255,22 @@ class EarbudCompanionService : Service() {
             }
             return
         }
+        // Wait for first real battery frame on vendor drivers so the AirPods-style card opens with
+        // real percentages on frame 1 instead of flashing "--" (generic devices proceed immediately).
+        val hasBatteryReady = state.battery.left.isFresh ||
+            state.battery.right.isFresh ||
+            state.battery.case.isFresh ||
+            dev.profileType.brand == com.liquidears.app.core.model.EarbudBrand.GENERIC
+        if (!hasBatteryReady) return
+
         val now = System.currentTimeMillis()
         val isFreshConnect = lastConnectedMac != dev.macAddress && (now - lastConnectedPopupMs > 15_000L)
         lastConnectedMac = dev.macAddress
         if (!isFreshConnect || !manager.autoPopupEnabled.value) return
+
+        // Do not launch floating popup over a dark/locked pocket screen
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm?.isInteractive == false) return
         lastConnectedPopupMs = now
 
         val popupIntent = buildPopupIntent(mac = dev.macAddress, name = dev.name, isProximity = false)
@@ -353,11 +403,14 @@ class EarbudCompanionService : Service() {
         }
         val proximityChannel = NotificationChannel(
             CHANNEL_PROXIMITY,
-            "耳机开盖靠近弹窗提醒",
+            "新耳机靠近发现提醒",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "检测到附近 vivo/Sony 耳机开盖广播时弹出快捷连接提醒"
+            description = "检测到附近未配对的 vivo/Sony 耳机时静默提醒（已配对耳机由真实蓝牙连接自动弹卡）"
             setShowBadge(false)
+            setSound(null, null)
+            enableLights(false)
+            enableVibration(false)
         }
         nm.createNotificationChannel(statusChannel)
         nm.createNotificationChannel(proximityChannel)

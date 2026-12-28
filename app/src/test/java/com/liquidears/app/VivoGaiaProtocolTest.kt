@@ -172,4 +172,64 @@ class VivoGaiaProtocolTest {
             VivoGaiaProtocol.parseTouchButtonReport(byteArrayOf(0x00, 0x03, 0x02))
         )
     }
+
+    @Test
+    fun proximityAlertSuppressesClosedLidBondedAndBusyOrRecentDisconnect() {
+        val now = 10_000_000L
+        // Bonded vivo closed-lid beacon must NEVER trigger BLE proximity popup
+        assertTrue(
+            BleProximityScanner.shouldSuppressProximityAlert(
+                isBonded = true,
+                isAnyEarbudConnected = false,
+                isTargetConnected = false,
+                wasRecentlyDisconnected = false,
+                nowMs = now,
+                lastAlertMs = 0L
+            )
+        )
+        // Wearing another earbud (e.g. Sony XM3) must suppress proximity popup
+        assertTrue(
+            BleProximityScanner.shouldSuppressProximityAlert(
+                isBonded = false,
+                isAnyEarbudConnected = true,
+                isTargetConnected = false,
+                wasRecentlyDisconnected = false,
+                nowMs = now,
+                lastAlertMs = 0L
+            )
+        )
+        // Just disconnected (closing lid) must suppress proximity popup
+        assertTrue(
+            BleProximityScanner.shouldSuppressProximityAlert(
+                isBonded = false,
+                isAnyEarbudConnected = false,
+                isTargetConnected = false,
+                wasRecentlyDisconnected = true,
+                nowMs = now,
+                lastAlertMs = 0L
+            )
+        )
+        // Unpaired brand-new earbud while idle and outside cooldown is allowed
+        assertFalse(
+            BleProximityScanner.shouldSuppressProximityAlert(
+                isBonded = false,
+                isAnyEarbudConnected = false,
+                isTargetConnected = false,
+                wasRecentlyDisconnected = false,
+                nowMs = now,
+                lastAlertMs = 0L
+            )
+        )
+        // Repeated alert inside 10-minute cooldown is suppressed
+        assertTrue(
+            BleProximityScanner.shouldSuppressProximityAlert(
+                isBonded = false,
+                isAnyEarbudConnected = false,
+                isTargetConnected = false,
+                wasRecentlyDisconnected = false,
+                nowMs = now,
+                lastAlertMs = now - 60_000L
+            )
+        )
+    }
 }
